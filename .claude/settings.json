@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//e/Web development/pyspark_parser_frontend/vitejs-vite-rgz2dsei/src/**)",
+      "Read(//e/Web development/pyspark_parser_frontend/vitejs-vite-rgz2dsei/**)",
+      "Bash(pip install:*)",
+      "Bash(python -c \"import libcst; print\\(libcst.__version__\\)\")",
+      "Bash(python -c \"import libcst; print\\(libcst._version.__version__\\)\")",
+      "Bash(python -c \"from backend.parser.ast_parser import pyspark_to_flow; r = pyspark_to_flow\\(\"\"df2 = df1.select\\(''a'',''b''\\)\"\"\\); import json; print\\(json.dumps\\(r, indent=2\\)\\)\")",
+      "Bash(python test.py)",
+      "Bash(.venv/Scripts/pip install:*)"
+    ],
+    "additionalDirectories": [
+      "e:\\Web development\\pyspark_parser_backend\\backend",
+      "E:\\Web development\\pyspark_parser_frontend\\vitejs-vite-rgz2dsei\\src\\components",
+      "E:\\Web development\\pyspark_parser_frontend\\vitejs-vite-rgz2dsei"
+    ]
+  }
+}

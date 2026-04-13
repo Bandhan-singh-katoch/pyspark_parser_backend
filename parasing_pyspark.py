@@ -2,9 +2,13 @@ import ast, json
 from collections import defaultdict
 
 def lit(n):
-    # Extracts literal value from AST node
-    if isinstance(n, ast.Str): return n.s
-    if isinstance(n, ast.Constant): return n.value
+    if isinstance(n, ast.Constant):
+        return n.value
+    # Fallback for older Python versions
+    if hasattr(ast, 'Str') and isinstance(n, ast.Str):
+        return n.s
+    if hasattr(ast, 'Num') and isinstance(n, ast.Num):
+        return n.n
     return None
 
 def src(node):
@@ -239,13 +243,130 @@ def pyspark_to_flow(code: str):
 
 # demo --------------------------------------------------------------
 code = """
-it_base_zprc_with_zpro_item_status_desc = it_base_zprc_with_zpro_item_status.alias('zprc')\
-    .join(it_config_status_code.alias('b'),
-        (col('zprc.zpro_item_status') == col('b.status_id')), 'left') \
-    .select(
-        'zprc.*'
-        ,'b.status_desc'
-        )\
-    .withColumnRenamed('status_desc','zpro_item_status_desc')
+    from pyspark.sql.functions import col, when, length, lpad, row_number, date_format
+    from pyspark.sql.window import Window
+
+    # ---------------------------------------------------------
+    # Variables (from node_variable)
+    # ---------------------------------------------------------
+    var1 = 'some_valueewrw'
+    input_path = '/mnt/adls/folder1'
+    threshold = '0.8'
+
+    # ---------------------------------------------------------
+    # Node 0: it_base_zprc_with_mer_pos_agent
+    # ---------------------------------------------------------
+    it_base_zprc_with_mer_pos_agent = it_base_zprc_with_zpro_header.alias('zprc') \
+        .join(it_order_caf_add_union.alias('b'),
+            (col('zprc.order_id') == col('b.order_id')) & (col('zprc.yyext_ref_num') == col('b.ext_ref_num')), 'left') \
+        .select(
+            'zprc.*',
+            'b.merchant_code', 
+            'b.pos_agent_code', 
+            col('b.kf_current_ts').alias('order_caf_add_kf_current_ts')
+        ) \
+        .withColumn("merchant_code",
+            when((length(col('merchant_code')) < 10) & (col('merchant_code').substr(1,1) >= '0') & (col('merchant_code').substr(1,1) <= '9'), lpad(col('merchant_code'),10,'0'))
+            .otherwise(col('merchant_code'))
+        ) \
+        .withColumn("pos_agent_code",
+            when((length(col('pos_agent_code')) < 10) & (col('pos_agent_code').substr(1,1) >= '0') & (col('pos_agent_code').substr(1,1) <= '9'), lpad(col('pos_agent_code'),10,'0'))
+            .otherwise(col('pos_agent_code'))
+        )
+
+    # ---------------------------------------------------------
+    # Node 1: it_base_zprc_with_ekyc_flag
+    # ---------------------------------------------------------
+    it_base_zprc_with_ekyc_flag = it_base_zprc_with_mer_pos_agent.alias('zprc') \
+        .join(it_order_profdet_union.alias('b'),
+            (col('zprc.order_id') == col('b.order_id')) & (col('zprc.yyext_ref_num') == col('b.ext_ref_num')), 'left') \
+        .select(
+            'zprc.*',
+            col('b.ekyc_flag').alias('ekyc_flag_c'),
+            col('b.kf_current_ts').alias('opf_kf_current_ts')
+        )
+
+    # ---------------------------------------------------------
+    # Node 2: it_order_item_status_ois_lkp
+    # ---------------------------------------------------------
+    it_order_item_status_ois_lkp = it_self_lookup_data.select(
+        "order_id", "order_item_no", "zpro_item_status", "ois_zpro_item_status_created_at", "ois_kf_current_ts"
+    )
+
+    # ---------------------------------------------------------
+    # Node 3 & 4: it_order_item_status_ois
+    # ---------------------------------------------------------
+    it_order_item_status_ois = it_order_status \
+        .where(col('status_id').isin('Z01','Z02','Z04','Z05','Z06','Z07','Z08','Z10','Z11','Z12','Z15','ZM90'))
+
+    it_order_item_status_ois = it_order_item_status_ois.select(
+        "order_id", "item_no", "status_id", "zpro_item_status_created_at", "kf_current_ts"
+    )
+
+    # ---------------------------------------------------------
+    # Node 5: it_order_item_status
+    # ---------------------------------------------------------
+    it_order_item_status = it_order_item_status_ois.union(it_order_item_status_ois_lkp) \
+        .withColumn('rh_order_item_status_row',
+            row_number().over(Window.partitionBy(col('order_id'),col('item_no'))
+            .orderBy(col('kf_current_ts').desc()))) \
+        .where(col('rh_order_item_status_row') <= int(1))
+
+    # ---------------------------------------------------------
+    # Node 6: it_base_zprc_with_zpro_item_status
+    # ---------------------------------------------------------
+    it_base_zprc_with_zpro_item_status = it_base_zprc_with_ekyc_flag.alias('zprc') \
+        .join(it_order_item_status.alias('b'),
+            (col('zprc.order_id') == col('b.order_id')) & (col('zprc.order_item_no') == col('b.item_no')), 'left') \
+        .select(
+            'zprc.*',
+            'b.status_id', 
+            'b.zpro_item_status_created_at',
+            col('b.kf_current_ts').alias('ois_kf_current_ts')
+        ) \
+        .withColumn('zpro_item_date', date_format(col('zpro_item_status_created_at'),'yyyyMMdd')) \
+        .withColumn('zpro_item_time', date_format(col('zpro_item_status_created_at'),'HHmmss')) \
+        .withColumn('zpro_item_datetime', date_format(col('zpro_item_status_created_at'),'yyyyMMddHHmmss')) \
+        .withColumnRenamed('status_id','zpro_item_status') \
+        .withColumnRenamed('zpro_item_status_created_at','ois_zpro_item_status_created_at')
+
+    # ---------------------------------------------------------
+    # Node: node_it_base_zprc_with_zpro_item_dates
+    # ---------------------------------------------------------
+    it_zprc_with_s1_logic = it_zprc_with_service_no_and_msisdn_enc.alias('zprc') \
+        .join(it_yhp_partner_master.alias('b'),
+            (col('zprc.merchant_code')==col('b.partnerid')), 'left') \
+        .select(
+            'zprc.*',
+            'b.r4j_state_code',
+            col('b.jio_center').alias('jio_center_s1'),
+            col('b.partner_name').alias('partner_name_s1'),
+            col('b.city1').alias('city1_s1'),
+            col('b.region').alias('region_s1'),
+            col('b.post_code1').alias('post_code1_s1'),
+            col('b.jc_name').alias('jc_name_s1'),
+            col('b.r4j_state_code').alias('r4j_state_code_s1'),
+            col('b.circle_id').alias('circle_id_s1'), 
+            col('b.circle_name').alias('circle_name_s1')
+        )
+
+    # ---------------------------------------------------------
+    # Subsequent Test/Mock Nodes
+    # (Extracted from node_1, node_2, node_4, node_3, etc.)
+    # ---------------------------------------------------------
+
+    # Note: The JSON array reuses this assignment across multiple test nodes (1, 2, 3, 4)
+    it_base_zprc_with_ekyc_flag = it_base_zprc_with_mer_pos_agent.alias('zprc')
+
+    # Node 5 & 50
+    df_filtered = df3.filter(df3['created_on'] > '20240101')
+
+    # Node 6 (Secondary)
+    df_selected = df3.select('id', 'name')
+
+    # Node 1_5
+    df_intermediate = df1.select('id', 'name', 'created_at')
 """
-print(json.dumps(pyspark_to_flow(code), indent=2))
+
+if __name__ == "__main__":
+    print(json.dumps(pyspark_to_flow(code), indent=2, default=str))
